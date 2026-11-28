@@ -29,8 +29,35 @@ title(){
   printf "==================================================${N}\n\n"
 }
 pause(){ printf '\nPresiona Enter para continuar...'; read -r </dev/tty; }
-has(){ command -v "$1" >/dev/null 2>&1; }
+# type -P busca solo programas (no la función docker de más abajo).
+has(){ type -P "$1" >/dev/null 2>&1; }
 root(){ if [[ ${EUID:-$(id -u)} -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
+# --- Docker Compose ---------------------------------------------------------------------
+# Se usa el plugin «docker compose» (v2) o, si no está, el programa «docker-compose».
+# Sin ninguno de los dos, «docker compose ...» se lee como «docker --project-name ...» y falla
+# con «unknown flag: --project-name» (pasa con el paquete docker.io de Debian, que no trae Compose).
+compose_plugin_ok(){ command docker compose version >/dev/null 2>&1 || root docker compose version >/dev/null 2>&1; }
+compose_ok(){ compose_plugin_ok || has docker-compose; }
+# Si solo existe docker-compose, todo «docker compose ...» de este script se pasa a docker-compose.
+docker(){
+  if [[ "${1:-}" == compose ]] && ! command docker compose version >/dev/null 2>&1 && has docker-compose; then
+    shift; command docker-compose "$@"; return
+  fi
+  command docker "$@"
+}
+compose_missing_msg(){
+  printf "${R}Falta Docker Compose: el comando «docker compose» no existe en este servidor.${N}\n"
+  printf "${Y}Usa la opción 1 «Instalar dependencias», o instálalo a mano:\n  sudo apt-get update && sudo apt-get install -y docker-compose-plugin\n(si no encuentra ese paquete: sudo apt-get install -y docker-compose)${N}\n"
+}
+install_compose(){
+  printf "${Y}Docker está instalado, pero falta Docker Compose. Instalándolo...${N}\n"
+  root apt-get update || return 1
+  root apt-get install -y docker-compose-plugin \
+    || root apt-get install -y docker-compose-v2 \
+    || root apt-get install -y docker-compose \
+    || return 1
+  compose_ok
+}
 load_caddy_manager(){ local f; for f in "$SCRIPT_DIR/caddy-manager.sh" "$APP_DIR/caddy-manager.sh"; do [[ -f "$f" ]] && { . "$f"; return 0; }; done; printf "No se encontro caddy-manager.sh.\n"; return 1; }
 load_caddy_manager >/dev/null 2>&1 || true
 caddy_configure_action(){ load_caddy_manager && caddy_configure; }
@@ -65,12 +92,14 @@ select_installation(){
 }
 dc(){
   if ! has docker; then printf "${R}Docker no está instalado.${N}\n"; return 1; fi
-  local project_name
+  if ! compose_ok; then compose_missing_msg; return 1; fi
+  local project_name; local -a compose=(docker compose)
+  compose_plugin_ok || compose=(docker-compose)
   project_name="$(getenv COMPOSE_PROJECT_NAME "$(instance_name "$INSTALL_ROOT")")"
-  if docker info >/dev/null 2>&1; then
-    docker compose --project-name "$project_name" "$@"
+  if command docker info >/dev/null 2>&1; then
+    "${compose[@]}" --project-name "$project_name" "$@"
   elif root docker info >/dev/null 2>&1; then
-    root docker compose --project-name "$project_name" "$@"
+    root "${compose[@]}" --project-name "$project_name" "$@"
   else
     printf "${R}Docker no está iniciado o no está accesible ni siquiera con sudo.${N}\n"
     return 1
@@ -522,7 +551,12 @@ preflight(){
 
 dependencies(){
   title; printf "${B}Instalando dependencias oficiales de Docker...${N}\n\n"
-  if has docker && { docker compose version >/dev/null 2>&1 || root docker compose version >/dev/null 2>&1; }; then printf "${G}Docker y Compose ya están instalados.${N}\n"; return; fi
+  if has docker && compose_ok; then printf "${G}Docker y Compose ya están instalados.${N}\n"; return; fi
+  # Docker ya instalado (por ejemplo el paquete docker.io de Debian) pero sin Compose: solo se agrega Compose.
+  if has docker; then
+    if install_compose; then printf "${G}Docker Compose instalado. Dependencias listas.${N}\n"; return; fi
+    compose_missing_msg; return 1
+  fi
   root apt-get update || return
   root apt-get install -y ca-certificates curl git openssl || return
   root install -m 0755 -d /etc/apt/keyrings || return
