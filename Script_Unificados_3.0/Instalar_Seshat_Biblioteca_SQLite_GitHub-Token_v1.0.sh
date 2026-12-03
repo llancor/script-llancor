@@ -15,17 +15,21 @@
 #
 # GitHub: https://github.com/llancor/seshat/tree/main/Seshat_Biblioteca (pide usuario y token).
 # Variables opcionales: SESHAT_DIR, SESHAT_DIR_DOCKER, SESHAT_RESPALDOS, SESHAT_REPO_URL,
-# SESHAT_REPO_BRANCH, SESHAT_REPO_CARPETA.
+# SESHAT_REPO_BRANCH, SESHAT_REPO_CARPETA, SESHAT_PYTHON.
+# Si el Python del sistema es anterior a 3.10 (p. ej. 3.8 en Ubuntu 20.04), la instalacion
+# normal descarga uno propio en /opt/seshat-biblioteca/python sin tocar el del sistema.
 # Uso:  sudo bash Instalar_Seshat_Biblioteca_SQLite_GitHub-Token_v1.0.sh
 # ===========================================================================
 set -uo pipefail
 
-VERSION_INSTALADOR='1.0.2'
+VERSION_INSTALADOR='1.0.3'
 INSTALL_ROOT="${SESHAT_DIR:-/opt/seshat-biblioteca}"
 ROOT_DOCKER="${SESHAT_DIR_DOCKER:-/opt/seshat-biblioteca-docker}"
 APP_DIR="$INSTALL_ROOT/web"
 DATOS="$INSTALL_ROOT/datos"
 VENV="$INSTALL_ROOT/venv"
+PY_PROPIO="$INSTALL_ROOT/python"
+PY_VERSION="${SESHAT_PYTHON:-3.12}"
 CONFIG="$INSTALL_ROOT/seshat.conf"
 RESPALDOS="${SESHAT_RESPALDOS:-/var/backups/seshat-biblioteca}"
 SERVICIO='seshat-biblioteca'
@@ -99,6 +103,7 @@ instalar_dependencias(){
   done
   (( falta )) && return 1
   ok "Dependencias instaladas. $(python3 --version 2>&1)"
+  python_sirve python3 || info "Ese Python es anterior a 3.10: al instalar se descargará Python $PY_VERSION solo para Seshat Biblioteca."
 }
 
 # Devuelve 0 (verdadero) si FALTA algo, para usar:  faltan_dependencias && return 1
@@ -108,8 +113,9 @@ faltan_dependencias(){
   [[ "${1:-}" == git ]] && { command -v git >/dev/null 2>&1 || falta+=(git); }
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import venv, ensurepip' >/dev/null 2>&1 || falta+=(python3-venv)
-    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
-      fail "Seshat Biblioteca necesita Python 3.10 o superior ($(python3 --version 2>&1))."; return 0
+    # Con 3.8 o 3.9 se puede instalar igual: obtener_python descarga uno más nuevo.
+    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'; then
+      fail "El Python del sistema es demasiado antiguo: se necesita 3.8 o superior ($(python3 --version 2>&1))."; return 0
     fi
   fi
   if ((${#falta[@]})); then fail "Faltan dependencias: ${falta[*]}. Usa primero la opción 1."; return 0; fi
@@ -323,10 +329,33 @@ arrancar_y_verificar(){
   return 1
 }
 
+# El programa necesita Python 3.10 o superior.
+python_sirve(){ "$1" -c 'import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; }
+
+# Imprime un Python que sirva: el del sistema o, si es antiguo, uno propio descargado con «uv»
+# en $PY_PROPIO. El Python del sistema no se modifica (Ubuntu depende de él).
+obtener_python(){
+  local tmp ruta
+  if python_sirve python3; then command -v python3; return 0; fi
+  info "El sistema trae $(python3 --version 2>&1): descargando Python $PY_VERSION para Seshat Biblioteca (necesita internet)..."
+  tmp="$(nuevo_temporal)"
+  { python3 -m venv "$tmp/uv" && "$tmp/uv/bin/python" -m pip install --disable-pip-version-check --quiet --only-binary=:all: uv; } >&2     || { fail 'No se pudo preparar la descarga de Python (¿hay internet y está instalado python3-venv?).'; return 1; }
+  uv_propio(){ UV_PYTHON_INSTALL_DIR="$PY_PROPIO" UV_PYTHON_BIN_DIR="$tmp/bin" UV_CACHE_DIR="$tmp/cache" "$tmp/uv/bin/uv" "$@"; }
+  uv_propio python install "$PY_VERSION" >&2 || { fail "No se pudo descargar Python $PY_VERSION."; return 1; }
+  ruta="$(uv_propio python find --no-project --python-preference only-managed "$PY_VERSION")"     || { fail "Se descargó Python $PY_VERSION, pero no se encontró en $PY_PROPIO."; return 1; }
+  chmod -R a+rX "$PY_PROPIO"   # el usuario del servicio tiene que poder ejecutarlo
+  python_sirve "$ruta" || { fail "El Python descargado no funciona: $ruta"; return 1; }
+  printf '%s' "$ruta"
+}
+
 instalar_librerias(){
+  local py
+  # Un entorno que quedó con un Python antiguo o roto se vuelve a crear.
+  if [[ -x "$VENV/bin/python" ]] && ! python_sirve "$VENV/bin/python"; then rm -rf -- "$VENV"; fi
   if [[ ! -x "$VENV/bin/python" ]]; then
+    py="$(obtener_python)" || return 1
     info 'Creando el entorno de Python...'
-    python3 -m venv "$VENV" || { fail 'No se pudo crear el entorno (falta python3-venv: opción 1).'; return 1; }
+    "$py" -m venv "$VENV" || { fail 'No se pudo crear el entorno (falta python3-venv: opción 1).'; return 1; }
   fi
   info 'Instalando librerías de requirements.txt (puede tardar unos minutos)...'
   "$VENV/bin/python" -m pip install --disable-pip-version-check --quiet -r "$APP_DIR/requirements.txt" >&2 \
