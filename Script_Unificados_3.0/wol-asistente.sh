@@ -11,8 +11,28 @@ MAX_TRIES=3
 MARK="# wol-task:"
 BASE_DIR="${HOME}/.local/share/wol-tareas"
 
-die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-warn() { printf 'AVISO: %s\n' "$*" >&2; }
+# Colores (solo si la salida es una terminal)
+if [[ -t 1 ]]; then
+  C_RESET=$'\033[0m'; C_BOLD=$'\033[1m'; C_DIM=$'\033[2m'
+  C_CYAN=$'\033[36m'; C_GREEN=$'\033[32m'; C_YELLOW=$'\033[33m'; C_RED=$'\033[31m'
+else
+  C_RESET=""; C_BOLD=""; C_DIM=""; C_CYAN=""; C_GREEN=""; C_YELLOW=""; C_RED=""
+fi
+
+die()  { printf '%sERROR:%s %s\n' "$C_RED" "$C_RESET" "$*" >&2; exit 1; }
+warn() { printf '%sAVISO:%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+
+# Limpia la pantalla al cambiar de menú
+limpiar() { [[ -t 1 ]] && printf '\033[H\033[2J\033[3J'; return 0; }
+
+# Título de sección
+titulo() { echo "${C_BOLD}${C_CYAN}=== $* ===${C_RESET}"; }
+
+# Muestra el resultado y espera Enter antes de volver al menú
+pausa() {
+  echo
+  read -r -p "${C_DIM}Pulsa Enter para volver al menú...${C_RESET}" _ || true
+}
 
 # ---------- Entrada ----------
 # ask "Pregunta" [defecto]  -> deja la respuesta en ANS
@@ -380,20 +400,22 @@ cron_restaurar() {
 
 gestion_cron() {
   while true; do
+    limpiar
+    titulo "Gestión cron"
+    echo "  ${C_GREEN}1)${C_RESET} Listar tareas"
+    echo "  ${C_GREEN}2)${C_RESET} Editar una tarea"
+    echo "  ${C_GREEN}3)${C_RESET} Eliminar una tarea ${C_DIM}(crea copia de seguridad antes)${C_RESET}"
+    echo "  ${C_GREEN}4)${C_RESET} Restaurar una copia de seguridad"
+    echo "  ${C_GREEN}5)${C_RESET} Volver"
     echo
-    echo "=== Gestión cron ==="
-    echo "1) Listar tareas"
-    echo "2) Editar una tarea"
-    echo "3) Eliminar una tarea (crea copia de seguridad antes)"
-    echo "4) Restaurar una copia de seguridad"
-    echo "5) Volver"
     ask "Elige una opción" "1"
     case "$ANS" in
-      1) cron_listar ;;
-      2) cron_editar ;;
-      3) cron_eliminar ;;
-      4) cron_restaurar ;;
-      *) return ;;
+      1) cron_listar; pausa ;;
+      2) cron_editar; pausa ;;
+      3) cron_eliminar; pausa ;;
+      4) cron_restaurar; pausa ;;
+      5) return ;;
+      *) warn "Opción no válida."; pausa ;;
     esac
   done
 }
@@ -529,24 +551,77 @@ instalar_si_falta() {  # instalar_si_falta PAQUETE COMANDO
   fi
 }
 
+# ---------- Estado de Wake-on-LAN en este equipo ----------
+estado_wol() {
+  local -a ifaces=()
+  local i wol habil activo estado_wol_txt svc
+
+  if ! command -v ethtool >/dev/null 2>&1; then
+    warn "ethtool no está instalado. Usa la opción 'Configurar Wake-on-LAN' para instalarlo."
+    return
+  fi
+
+  for i in /sys/class/net/*; do
+    i="${i##*/}"
+    es_cableada "$i" && ifaces+=("$i")
+  done
+  if (( ${#ifaces[@]} == 0 )); then
+    warn "No hay tarjetas de red cableadas en este equipo."
+    return
+  fi
+
+  for i in "${ifaces[@]}"; do
+    svc="wol-${i}.service"
+    wol="$(ethtool_campo "$i" "Wake-on")"
+
+    if [[ "$wol" == *g* ]]; then
+      estado_wol_txt="${C_GREEN}ACTIVO${C_RESET}"
+    else
+      estado_wol_txt="${C_RED}INACTIVO${C_RESET}"
+    fi
+
+    habil=""
+    activo=""
+    if command -v systemctl >/dev/null 2>&1; then
+      habil="$(systemctl is-enabled "$svc" 2>/dev/null)"
+      activo="$(systemctl is-active "$svc" 2>/dev/null)"
+    fi
+    [[ -n "$habil" ]] || habil="no configurado"
+
+    echo "${C_BOLD}$i${C_RESET}  (MAC $(cat "/sys/class/net/$i/address"))"
+    echo "  Wake-on-LAN ahora:       $estado_wol_txt  (valor: ${wol:-?})"
+    if [[ "$habil" == "enabled" ]]; then
+      echo "  Arranque con Linux:      ${C_GREEN}SÍ${C_RESET}  (servicio $svc habilitado)"
+    else
+      echo "  Arranque con Linux:      ${C_RED}NO${C_RESET}  (servicio $svc: $habil)"
+    fi
+    echo "  Servicio en ejecución:   ${activo:-no disponible}"
+    echo
+  done
+}
+
 # ---------- Principal ----------
 main() {
   instalar_si_falta ethtool ethtool || true
   while true; do
+    limpiar
+    titulo "Asistente Wake-on-LAN"
+    echo "  ${C_GREEN}1)${C_RESET} Crear tarea de encendido ${C_DIM}(en el equipo que enciende)${C_RESET}"
+    echo "  ${C_GREEN}2)${C_RESET} Configurar Wake-on-LAN en ESTE equipo ${C_DIM}(el que se va a encender)${C_RESET}"
+    echo "  ${C_GREEN}3)${C_RESET} Ver estado de Wake-on-LAN ${C_DIM}(activo y arranque con Linux)${C_RESET}"
+    echo "  ${C_GREEN}4)${C_RESET} Quitar el servicio WoL permanente de una tarjeta"
+    echo "  ${C_GREEN}5)${C_RESET} Gestión cron ${C_DIM}(listar, editar, eliminar, restaurar)${C_RESET}"
+    echo "  ${C_GREEN}6)${C_RESET} Salir"
     echo
-    echo "=== Asistente Wake-on-LAN ==="
-    echo "1) Crear tarea de encendido (en el equipo que enciende)"
-    echo "2) Configurar Wake-on-LAN en ESTE equipo (el que se va a encender)"
-    echo "3) Quitar el servicio WoL permanente de una tarjeta"
-    echo "4) Gestión cron (listar, editar, eliminar, restaurar)"
-    echo "5) Salir"
     ask "Elige una opción" "1"
     case "$ANS" in
-      1) comprobar_dependencias; crear_tarea ;;
-      2) configurar_wol ;;
-      3) quitar_wol_permanente ;;
-      4) gestion_cron ;;
-      *) exit 0 ;;
+      1) comprobar_dependencias; crear_tarea; pausa ;;
+      2) configurar_wol; pausa ;;
+      3) estado_wol; pausa ;;
+      4) quitar_wol_permanente; pausa ;;
+      5) gestion_cron ;;
+      6) exit 0 ;;
+      *) warn "Opción no válida."; pausa ;;
     esac
   done
 }
