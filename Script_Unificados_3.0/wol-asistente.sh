@@ -306,8 +306,13 @@ cron_editar() {
   cron_listar
   cron_elegir || return
   echo "Línea actual: ${CRON_LINES[$IDX]}"
-  ask "Nueva línea (Enter para dejarla igual)" "${CRON_LINES[$IDX]}"
-  local nueva="$ANS"
+  echo "Edita la línea abajo (flechas para moverte, Enter para guardar):"
+  local nueva
+  if ! read -e -r -i "${CRON_LINES[$IDX]}" -p "> " nueva; then
+    echo
+    warn "Entrada cerrada. Cancelado."
+    return
+  fi
   local -a f=()
   if [[ "$nueva" != @* ]]; then
     read -ra f <<< "$nueva"
