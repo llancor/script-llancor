@@ -5,7 +5,8 @@
 #         existe libfreetype6-dev; ahora se fija la variante trixie y se pide libfreetype-dev).
 #         Actualizar (opciones 4 y 5) ya no borra actividades/archivos, GeoGebra ni draw.io, y
 #         deja en la carpeta instalada el instalador nuevo en lugar del antiguo. La lista de ZIP
-#         se ordena por la fecha del nombre, así el ofrecido por defecto es el más reciente.
+#         se ordena por la fecha del nombre, de la más nueva a la más antigua: el ofrecido por
+#         defecto (opción 1) es el más reciente, aunque se llame «… (1).zip» o «…-1.zip».
 # v5.3.1: Docker también pregunta la base de datos al instalar: SQLite, MariaDB/MySQL que ya
 #         existe, o MariaDB nueva en un contenedor (los datos van en ./datos_mariadb). El
 #         respaldo detiene todos los contenedores. El proxy inverso ya no borra el .env.
@@ -132,24 +133,28 @@ ASKPASS
 # código; si no hay ninguno, no escribe nada y se usa el código suelto del repositorio, como antes.
 # Orden de búsqueda: SESHAT_REPO_ZIP (ruta relativa dentro del repositorio) o, si no se
 # define, lista los .zip de Seshat_Evaluaciones y de la raíz para elegir. El de fecha más
-# reciente queda al final, marcado y seleccionado por defecto.
+# reciente queda primero (opción 1), marcado y seleccionado por defecto.
 REPO_ZIP_DEFECTO='Seshat_Evaluaciones/Seshat_Evaluaciones.zip'
-# Recibe rutas de .zip (una por línea) y las devuelve de la más antigua a la más nueva. Los paquetes
+# Recibe rutas de .zip (una por línea) y las devuelve de la más nueva a la más antigua. Los paquetes
 # se llaman ..._vDDMMAAAAHHMM.zip, así que ordenar por nombre los deja por día del mes: se antepone
-# la fecha como AAAAMMDDHHMM. Los nombres sin esa fecha quedan primero, para que no sean el elegido.
+# la fecha como AAAAMMDDHHMM. También reconoce las copias que crea el navegador al descargar dos
+# veces («..._vDDMMAAAAHHMM (1).zip», «..._vDDMMAAAAHHMM-1.zip»). Los nombres sin esa fecha quedan
+# al final, para que no sean el elegido.
 ordenar_zips_por_fecha(){
-  local ruta clave
+  # Con la misma fecha, el original va antes que su copia «(1)» (copia=0 frente a copia=1).
+  local ruta clave copia
   while IFS= read -r ruta; do
-    if [[ "${ruta##*/}" =~ _v([0-9]{2})([0-9]{2})([0-9]{4})([0-9]{4})\.[Zz][Ii][Pp]$ ]]; then
+    if [[ "${ruta##*/}" =~ _v([0-9]{2})([0-9]{2})([0-9]{4})([0-9]{4})([^0-9][^/]*)?\.[Zz][Ii][Pp]$ ]]; then
       clave="${BASH_REMATCH[3]}${BASH_REMATCH[2]}${BASH_REMATCH[1]}${BASH_REMATCH[4]}"
+      copia=0; [[ -z "${BASH_REMATCH[5]}" ]] || copia=1
     else
-      clave=000000000000
+      clave=000000000000; copia=1
     fi
-    printf '%s\t%s\n' "$clave" "$ruta"
-  done | LC_ALL=C sort -t $'\t' -k1,1 -k2,2V | cut -f2-
+    printf '%s\t%s\t%s\n' "$clave" "$copia" "$ruta"
+  done | LC_ALL=C sort -t $'\t' -k1,1r -k2,2 -k3,3 | cut -f3-
 }
 seleccionar_zip_repositorio(){
-  local repo="$1" relativo zip ultimo opcion i rel
+  local repo="$1" relativo zip total opcion i rel
   local -a zips=()
   if [[ -n "${SESHAT_REPO_ZIP:-}" ]]; then
     relativo="$SESHAT_REPO_ZIP"
@@ -166,19 +171,19 @@ seleccionar_zip_repositorio(){
     } | ordenar_zips_por_fecha
   )
   ((${#zips[@]} > 0)) || return 0
-  ultimo="${#zips[@]}"
-  printf '\nPaquetes ZIP disponibles en el repositorio:\n' >&2
+  total="${#zips[@]}"
+  printf '\nPaquetes ZIP disponibles en el repositorio (el más reciente primero):\n' >&2
   for i in "${!zips[@]}"; do
     rel="${zips[$i]#$repo/}"
-    if (( i + 1 == ultimo )); then
-      printf '  %d) %s  [último]\n' "$((i + 1))" "$rel" >&2
+    if (( i == 0 )); then
+      printf '  %d) %s  [más reciente]\n' "$((i + 1))" "$rel" >&2
     else
       printf '  %d) %s\n' "$((i + 1))" "$rel" >&2
     fi
   done
-  read -rp "Elige el ZIP a usar [$ultimo]: " opcion </dev/tty || opcion=''
-  opcion="${opcion:-$ultimo}"
-  [[ "$opcion" =~ ^[0-9]+$ && "$opcion" -ge 1 && "$opcion" -le "$ultimo" ]] || { fail 'Selección de ZIP inválida.'; return 1; }
+  read -rp "Elige el ZIP a usar [1]: " opcion </dev/tty || opcion=''
+  opcion="${opcion:-1}"
+  [[ "$opcion" =~ ^[0-9]+$ && "$opcion" -ge 1 && "$opcion" -le "$total" ]] || { fail 'Selección de ZIP inválida.'; return 1; }
   printf '%s\n' "${zips[$((opcion - 1))]}"
 }
 extraer_zip_repositorio(){
