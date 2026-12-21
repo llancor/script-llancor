@@ -873,6 +873,28 @@ copiar_codigo_docker(){   # copiar_codigo_docker CARPETA
   rsync -a --delete "${EXCLUIR[@]}" "$1/" "$ROOT_DOCKER/web/"
 }
 
+# Opción «Acceso desde internet»: dominio público (Nginx Proxy Manager u otro proxy con https)
+# en seshat.env. «docker compose up -d» recrea el contenedor para que lea el cambio
+# («restart» no vuelve a leer seshat.env).
+docker_internet(){
+  docker_instalado || { aviso 'Docker no está instalado.'; return 1; }
+  local env="$ROOT_DOCKER/seshat.env" dominio proxy actual_d actual_p
+  actual_d="$(leer_env "$env" SESHAT_DOMINIO)"; actual_p="$(leer_env "$env" SESHAT_PROXY)"
+  dominio="$(preguntar "Dominio público, p. ej. almuerzos.midominio.cl [$actual_d] (- para quitar): ")"
+  dominio="${dominio:-$actual_d}"; [[ "$dominio" == - ]] && dominio=''
+  dominio="${dominio#http://}"; dominio="${dominio#https://}"; dominio="${dominio%%/*}"
+  [[ "$dominio" =~ ^[A-Za-z0-9.,-]*$ ]] || { fail 'Dominio no válido.'; return 1; }
+  proxy="$(preguntar "IP del proxy, opcional [$actual_p] (- para quitar): ")"
+  proxy="${proxy:-$actual_p}"; [[ "$proxy" == - ]] && proxy=''
+  [[ "$proxy" =~ ^[0-9a-fA-F.:,\ ]*$ ]] || { fail 'IP no válida.'; return 1; }
+  escribir_env "$env" SESHAT_DOMINIO "$dominio"
+  escribir_env "$env" SESHAT_PROXY "$proxy"
+  (cd "$ROOT_DOCKER" && dc up -d --force-recreate) || return 1
+  esperar_docker "$(leer_env "$env" PUERTO "$PUERTO_DEFECTO")" || return 1
+  if [[ -n "$dominio" ]]; then ok "Se admite https://$dominio (en el proxy activa SSL y «Force SSL»)."
+  else ok 'Sin dominio público.'; fi
+}
+
 docker_administrador(){
   docker_instalado || { aviso 'Docker no está instalado.'; return 1; }
   (cd "$ROOT_DOCKER" && dc exec seshat python acceso.py </dev/tty)
@@ -1059,6 +1081,7 @@ menu_docker(){
     opcion_menu 10 'Desinstalar'
     opcion_menu 11 'Cargar datos de Windows (platos y fotos)'
     opcion_menu 12 'Crear o recuperar el administrador'
+    opcion_menu 13 'Acceso desde internet (dominio y proxy)'
     opcion_menu 0 'Volver'
     printf '\n'
     read -rp 'Opción: ' opcion </dev/tty || break
@@ -1076,6 +1099,7 @@ menu_docker(){
       10) docker_desinstalar ;;
       11) docker_cargar_datos ;;
       12) docker_administrador ;;
+      13) docker_internet ;;
       0|q|Q) break ;;
       *) continue ;;
     esac
